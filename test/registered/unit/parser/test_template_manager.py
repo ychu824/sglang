@@ -1,3 +1,5 @@
+import json
+import os
 import sys
 import tempfile
 import unittest
@@ -277,6 +279,21 @@ class TestTemplateManagerReasoningDetection(CustomTestCase):
             with self.subTest(template=template):
                 _, config, _ = self._detect(template, [])
                 self.assertIsNone(config)
+
+    def test_hybrid_enable_thinking_default_selects_qwen3(self):
+        template = """
+        {%- set enable_thinking = enable_thinking if enable_thinking is defined else 'hybrid' %}
+        <zyphra_tool_call><function=name><parameter=key>value</parameter></function></zyphra_tool_call>
+        {% if enable_thinking == 'hybrid' %}<think>{% elif enable_thinking %}<think>\n{% else %}<think></think>\n\n{% endif %}
+        """
+        _, config, parser = self._detect(template, ["<|endoftext|>"])
+
+        self.assertEqual(
+            config,
+            ReasoningToggleConfig(toggle_param="enable_thinking", default_enabled=True),
+        )
+        self.assertEqual(parser, "qwen3")
+        self.assertEqual(detect_tool_call_parser(template, None), "zyphra_xml")
 
     MINIMAX_M3_TEMPLATE = (
         "{%- set ns_token = ']<]minimax[>[' -%}\n"
@@ -1176,6 +1193,39 @@ class TestChatTemplateWithoutTokenizer(CustomTestCase):
                 SimpleNamespace(tokenizer=None), f.name, model_path="unused"
             )
         self.assertEqual(manager.jinja_template_content_format, "string")
+
+
+class TestChatTemplateFromModelConfig(CustomTestCase):
+    def _template_name(self, auto_model, model_path):
+        tokenizer_manager = Mock(tokenizer=None)
+        tokenizer_manager.model_config.hf_config = SimpleNamespace(
+            auto_map={"AutoModel": auto_model}
+        )
+        templates = TemplateManager()
+        templates.load_chat_template(tokenizer_manager, None, model_path)
+        return templates.chat_template_name
+
+    def test_renamed_unlimited_svg_checkpoint_gets_unlimited_ocr_template(self):
+        """A local Unlimited-SVG copy whose directory name lacks the model name must not
+        fall through to the deepseek-vl2 template that its model_type maps to."""
+        with tempfile.TemporaryDirectory() as checkpoint:
+            with open(os.path.join(checkpoint, "config.json"), "w") as f:
+                json.dump({"model_type": "deepseek_vl_v2"}, f)
+            self.assertEqual(
+                self._template_name(
+                    "modeling_unlimitedsvg.UnlimitedSVGForCausalLM", checkpoint
+                ),
+                "unlimited-ocr",
+            )
+
+    def test_deepseek_ocr_template_still_comes_from_the_model_path(self):
+        self.assertEqual(
+            self._template_name(
+                "modeling_deepseekocr.DeepseekOCRForCausalLM",
+                "deepseek-ai/DeepSeek-OCR",
+            ),
+            "deepseek-ocr",
+        )
 
 
 if __name__ == "__main__":
